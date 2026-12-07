@@ -42,8 +42,6 @@ final class RetroBackground: NSView {
             needsDisplay = true
         }
     }
-    var hoverChanged: ((Bool) -> Void)?
-    private var hoverArea: NSTrackingArea?
 
     private struct Particle {
         var x: CGFloat
@@ -133,24 +131,6 @@ final class RetroBackground: NSView {
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
     }
 
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let hoverArea = hoverArea { removeTrackingArea(hoverArea) }
-        let area = NSTrackingArea(rect: .zero,
-            options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
-            owner: self, userInfo: nil)
-        addTrackingArea(area)
-        hoverArea = area
-        if let window = window {
-            let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
-            hoverChanged?(bounds.contains(point))
-        }
-    }
-
-    override func mouseMoved(with event: NSEvent) { hoverChanged?(true) }
-    override func mouseEntered(with event: NSEvent) { hoverChanged?(true) }
-    override func mouseExited(with event: NSEvent) { hoverChanged?(false) }
-
     override func draw(_ dirtyRect: NSRect) {
         NSColor(white: 0.045, alpha: 1).setFill()
         bounds.fill()
@@ -230,10 +210,11 @@ struct Quote: Decodable {
     let data: Data
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var window: NSWindow!
     var statusItem: NSStatusItem!
     var menuPriceItem: NSMenuItem!
+    var visibilityItem: NSMenuItem!
     var menuPriceText = "…"
     var showsMenuPrice: Bool {
         UserDefaults.standard.object(forKey: "ShowMenuBarPrice") as? Bool ?? true
@@ -250,7 +231,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let sparkline = SparklineView()
     let price = PriceField(labelWithString: "—")
     let detail = DrawingLabel(labelWithString: "Fetching BTC / USD")
-    let refresh = NSButton(title: "Refresh", target: nil, action: nil)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let fontURL = Bundle.main.url(forResource: "Silkscreen-Regular", withExtension: "ttf") {
@@ -263,8 +243,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.title = "Bitcoin Voyager"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
+        for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+            window.standardWindowButton(button)?.isHidden = true
+        }
         window.isMovableByWindowBackground = true
-        window.acceptsMouseMovedEvents = true
         window.isReleasedWhenClosed = false
         window.level = .floating
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
@@ -280,30 +262,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         price.textColor = bitcoinOrange
         detail.font = .monospacedSystemFont(ofSize: 10, weight: .regular)
         detail.textColor = NSColor(white: 0.5, alpha: 1)
-        refresh.title = ""
-        refresh.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: "Refresh price")
-        refresh.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
-        refresh.wantsLayer = true
-        refresh.alphaValue = 0
-        background.hoverChanged = { [weak self] hovered in
-            guard let self = self else { return }
-            if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                self.refresh.alphaValue = hovered ? 1 : 0
-            } else {
-                NSAnimationContext.runAnimationGroup { context in
-                    context.duration = hovered ? 0.22 : 0.18
-                    self.refresh.animator().alphaValue = hovered ? 1 : 0
-                }
-            }
-        }
-        refresh.imagePosition = .imageOnly
-        refresh.isBordered = false
-        refresh.contentTintColor = NSColor(white: 0.5, alpha: 1)
-        refresh.toolTip = "Refresh price"
-        refresh.setAccessibilityLabel("Refresh price")
-        refresh.target = self
-        refresh.action = #selector(refreshNow)
-        for view in [title, price, detail, refresh, sparkline] {
+        for view in [title, price, detail, sparkline] {
             view.translatesAutoresizingMaskIntoConstraints = false
             background.addSubview(view)
         }
@@ -320,10 +279,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             detail.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 20),
             detail.topAnchor.constraint(equalTo: background.topAnchor, constant: 93),
             detail.heightAnchor.constraint(equalToConstant: 16),
-            refresh.leadingAnchor.constraint(equalTo: detail.trailingAnchor, constant: 3),
-            refresh.centerYAnchor.constraint(equalTo: detail.centerYAnchor, constant: 1),
-            refresh.widthAnchor.constraint(equalToConstant: 18),
-            refresh.heightAnchor.constraint(equalToConstant: 18),
             sparkline.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -18),
             sparkline.topAnchor.constraint(equalTo: background.topAnchor, constant: 58),
             sparkline.widthAnchor.constraint(equalToConstant: 84),
@@ -353,8 +308,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.button?.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
         statusItem.button?.title = "…"
         let menu = NSMenu()
-        menu.addItem(withTitle: "Show Bitcoin Voyager", action: #selector(showWidget), keyEquivalent: "")
-        menu.addItem(withTitle: "Refresh Price", action: #selector(refreshNow), keyEquivalent: "r")
+        visibilityItem = menu.addItem(withTitle: "Hide Bitcoin Voyager", action: #selector(toggleWidget), keyEquivalent: "")
+        menu.delegate = self
         menuPriceItem = menu.addItem(withTitle: "Show Price in Menu Bar", action: #selector(toggleMenuPrice), keyEquivalent: "")
         let styleMenu = NSMenu(title: "Style")
         for (index, name) in ["Classic", "Arcade"].enumerated() {
@@ -398,7 +353,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             detail.stringValue = "\(arcade ? "UPDATED" : "Updated") \(timeString(date))"
         }
         detail.textColor = arcade ? NSColor(white: 0.6, alpha: 1) : NSColor(white: 0.5, alpha: 1)
-        refresh.contentTintColor = detail.textColor
         if let heading = headingView { contentStack?.setCustomSpacing(arcade ? 5 : 3, after: heading) }
         renderPrice()
     }
@@ -437,8 +391,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.button?.toolTip = "Bitcoin Voyager"
     }
 
+    func menuWillOpen(_ menu: NSMenu) {
+        updateVisibilityItem()
+    }
+
+    func updateVisibilityItem() {
+        visibilityItem?.title = window.isVisible && !window.isMiniaturized ? "Hide Bitcoin Voyager" : "Show Bitcoin Voyager"
+    }
+
+    @objc func toggleWidget() {
+        if window.isVisible && !window.isMiniaturized {
+            window.orderOut(nil)
+            (window.contentView as? RetroBackground)?.stopAnimation()
+            updateVisibilityItem()
+        } else {
+            showWidget()
+        }
+    }
+
     @objc func showWidget() {
+        NSApp.unhide(nil)
+        if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
+        updateVisibilityItem()
         (window.contentView as? RetroBackground)?.resumeAnimation()
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -446,7 +421,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func refreshNow() {
         guard !loading else { return }
         loading = true
-        refresh.isEnabled = false
         detail.stringValue = lastUpdated == nil ? "Fetching BTC / USD…" : "Updating…"
         var request = URLRequest(url: URL(string: "https://api.coinbase.com/v2/prices/BTC-USD/spot")!)
         request.timeoutInterval = 15
@@ -462,7 +436,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.loading = false
-                self.refresh.isEnabled = true
                 if let value = value {
                     let formatter = NumberFormatter()
                     formatter.numberStyle = .currency
